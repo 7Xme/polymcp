@@ -61,106 +61,23 @@ Standard MCP servers return entire files — wasting thousands of tokens on cont
 
 ## One-Prompt Install for Any Agent / CLI
 
-Copy-paste this into **any agent or CLI that supports MCP** (OpenCode, Codex, Hermes, Claude Desktop, etc.) — it auto-clones, sets up venv, installs deps, and registers the server.
+Copy-paste this into **any agent or CLI that supports shell commands** (OpenCode, Codex, Hermes, Claude Code, …). It clones PolyMCP to `~/.mcp-servers/polymcp`, sets up a venv, installs dependencies, registers the `polymcp` server in every MCP client config it finds (`~/.claude.json`, Claude Desktop, OpenCode, Codex, Hermes), and verifies the server imports — cross-platform (Windows venvs use `Scripts\python.exe`, a bare `python3` Microsoft Store stub is skipped, verification never blocks on stdio).
+
+**Linux / macOS / Windows (Git Bash):**
 
 ```bash
-# ─── PolyMCP One-Prompt Install ───
-set -euo pipefail
-REPO="https://github.com/7xme/polymcp.git"
-DEST="${HOME}/.mcp-servers/polymcp"
-# Windows: DEST="${USERPROFILE}/.mcp-servers/polymcp"
-
-echo "📦 Cloning PolyMCP..."
-git clone --depth 1 "$REPO" "$DEST" 2>/dev/null || (cd "$DEST" && git pull)
-
-echo "🐍 Creating venv & installing..."
-python3 -m venv "$DEST/.venv"
-"$DEST/.venv/bin/pip" install -U pip
-"$DEST/.venv/bin/pip" install -e "$DEST"
-
-# Detect MCP config location
-CONFIG_PATHS=(
-  "$HOME/.config/opencode/mcp.json"           # OpenCode
-  "$HOME/.codex/mcp.json"                     # Codex
-  "$HOME/.hermes/mcp.json"                    # Hermes
-  "$HOME/Library/Application Support/Claude/claude_desktop_config.json"  # Claude Desktop macOS
-  "$APPDATA/Claude/claude_desktop_config.json" # Claude Desktop Windows
-)
-CONFIG=""
-for p in "${CONFIG_PATHS[@]}"; do
-  if [[ -f "$p" ]]; then CONFIG="$p"; break; fi
-done
-if [[ -z "$CONFIG" ]]; then
-  CONFIG="${HOME}/.config/opencode/mcp.json"
-  mkdir -p "$(dirname "$CONFIG")"
-  echo '{"mcpServers":{}}' > "$CONFIG"
-fi
-
-PYTHON="$DEST/.venv/bin/python"
-SERVER="$DEST/server.py"
-
-# Use jq if available, else Python
-if command -v jq >/dev/null 2>&1; then
-  jq --arg py "$PYTHON" --arg srv "$SERVER" \
-    '.mcpServers.polymcp = {"command": $py, "args": [$srv], "transport": "stdio"}' \
-    "$CONFIG" > "$CONFIG.tmp" && mv "$CONFIG.tmp" "$CONFIG"
-else
-  python3 -c "
-import json, sys
-cfg = json.load(open(sys.argv[1]))
-cfg.setdefault('mcpServers', {})['polymcp'] = {
-  'command': sys.argv[2], 'args': [sys.argv[3]], 'transport': 'stdio'
-}
-json.dump(cfg, open(sys.argv[1], 'w'), indent=2)
-" "$CONFIG" "$PYTHON" "$SERVER"
-fi
-
-echo "✅ PolyMCP registered in $CONFIG"
-echo "🔍 Verifying..."
-"$PYTHON" "$SERVER" --help 2>&1 | head -3 || true
-echo "🚀 Done! Restart your agent to load polymcp."
+git clone --depth 1 https://github.com/7xme/polymcp.git ~/.mcp-servers/polymcp
+bash ~/.mcp-servers/polymcp/install.sh
 ```
 
-**Windows PowerShell version:**
+**Windows (PowerShell):**
 
 ```powershell
-# ─── PolyMCP One-Prompt Install (PowerShell) ───
-$REPO = "https://github.com/7xme/polymcp.git"
-$DEST = "$env:USERPROFILE\.mcp-servers\polymcp"
-
-Write-Host "📦 Cloning PolyMCP..."
-if (-not (Test-Path $DEST)) { git clone --depth 1 $REPO $DEST } else { cd $DEST; git pull }
-
-Write-Host "🐍 Creating venv & installing..."
-python -m venv "$DEST\.venv"
-& "$DEST\.venv\Scripts\pip" install -U pip
-& "$DEST\.venv\Scripts\pip" install -e $DEST
-
-$CONFIG_PATHS = @(
-  "$env:APPDATA\opencode\mcp.json",
-  "$env:APPDATA\codex\mcp.json",
-  "$env:APPDATA\hermes\mcp.json",
-  "$env:APPDATA\Claude\claude_desktop_config.json"
-)
-$CONFIG = $CONFIG_PATHS | Where-Object { Test-Path $_ } | Select-Object -First 1
-if (-not $CONFIG) {
-  $CONFIG = "$env:APPDATA\opencode\mcp.json"
-  New-Item -ItemType Directory -Force (Split-Path $CONFIG) | Out-Null
-  '{"mcpServers":{}}' | Out-File -Encoding utf8 $CONFIG
-}
-
-$PYTHON = "$DEST\.venv\Scripts\python.exe"
-$SERVER = "$DEST\server.py"
-
-$json = Get-Content $CONFIG -Raw | ConvertFrom-Json
-$json.mcpServers.polymcp = @{ command = $PYTHON; args = @($SERVER); transport = "stdio" }
-$json | ConvertTo-Json -Depth 5 | Out-File -Encoding utf8 $CONFIG
-
-Write-Host "✅ PolyMCP registered in $CONFIG"
-Write-Host "🔍 Verifying..."
-& $PYTHON $SERVER --help 2>&1 | Select-Object -First 3
-Write-Host "🚀 Done! Restart your agent to load polymcp."
+git clone --depth 1 https://github.com/7xme/polymcp.git "$env:USERPROFILE\.mcp-servers\polymcp"
+powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.mcp-servers\polymcp\install.ps1"
 ```
+
+Already cloned? Re-running the installer updates the checkout (`git pull --ff-only`) and re-registers. Override the location with `POLYMCP_DEST` (bash) or `$env:POLYMCP_DEST` (PowerShell). Afterwards, restart your agent / MCP client to load `polymcp` — note Claude Desktop only reads its config at startup, so restart it too (and don't edit its config while it's running; it may overwrite the file on exit).
 
 ---
 
@@ -170,9 +87,11 @@ Write-Host "🚀 Done! Restart your agent to load polymcp."
 git clone https://github.com/7xme/polymcp.git ~/.mcp-servers/polymcp
 cd ~/.mcp-servers/polymcp
 python -m venv .venv
-source .venv/bin/activate
+source .venv/bin/activate   # Windows PowerShell: .\.venv\Scripts\Activate.ps1
 pip install -e .
 ```
+
+(On Windows the venv interpreter is `.venv\Scripts\python.exe`, not `.venv/bin/python` — or just use `install.ps1` above, which handles all of this.)
 
 Then add to your MCP config:
 
