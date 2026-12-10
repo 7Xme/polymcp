@@ -16,6 +16,8 @@ Strict rules inside server.py:
 """
 
 import os
+import re
+import sys
 import json
 import subprocess
 import hashlib
@@ -38,6 +40,14 @@ MAX_NEW_FILE_LINES = 180
 HARD_MAX_NEW_FILE_LINES = 300
 MAX_REPLACE_LINES = 120
 MAX_MCP_SKILL_CHARS = 4000
+MAX_SEARCH_FILE_BYTES = 1_000_000
+BINARY_EXTS = {
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".bmp", ".svgz",
+    ".exe", ".dll", ".so", ".dylib", ".a", ".lib", ".o", ".obj",
+    ".pyc", ".pyo", ".class", ".jar", ".war", ".zip", ".tar", ".gz",
+    ".7z", ".rar", ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
+    ".mp3", ".mp4", ".mov", ".avi", ".wav", ".ttf", ".otf", ".woff", ".woff2",
+}
 
 # ─── Helpers ────────────────────────────────────────────────────────────────
 def _resolve_root(project_dir: str) -> Path:
@@ -55,20 +65,65 @@ def _is_ignored(path: Path) -> bool:
     except Exception:
         return False
 
-def _iter_code_files(root: Path):
-    for f in root.rglob("*"):
-        if f.is_file() and not _is_ignored(f):
-            yield f
+def _load_ignore_patterns(root: Path) -> list[str]:
+    """Load simple .gitignore patterns (comments/blanks skipped)."""
+    patterns = []
+    gi = root / ".gitignore"
+    if gi.is_file():
+        try:
+            for line in gi.read_text(encoding="utf-8", errors="replace").splitlines():
+                line = line.strip()
+                if line and not line.startswith("#"):
+                    patterns.append(line)
+        except Exception:
+            pass
+    return patterns
 
-def _read_lines_safe(path: Path, start: int, end: int) -> list[str]:
+def _is_gitignored(rel: Path, patterns: list[str]) -> bool:
+    """Last matching pattern wins; '!' negates."""
+    rel_str = rel.as_posix()
+    parts = rel.parts
+    ignored = False
+    for pat in patterns:
+        neg = pat.startswith("!")
+        p = (pat[1:] if neg else pat).strip().strip("/")
+        if not p:
+            continue
+        if "/" in p:
+            matched = fnmatch.fnmatch(rel_str, p) or fnmatch.fnmatch(rel_str, p + "/*")
+        else:
+            matched = fnmatch.fnmatch(parts[-1], p) or any(
+                fnmatch.fnmatch(part, p) for part in parts[:-1]
+            )
+        if matched:
+            ignored = not neg
+    return ignored
+
+def _iter_code_files(root: Path):
+    patterns = _load_ignore_patterns(root)
+    for f in root.rglob("*"):
+        if not f.is_file() or _is_ignored(f):
+            continue
+        if f.suffix.lower() in BINARY_EXTS:
+            continue
+        try:
+            if f.stat().st_size > MAX_SEARCH_FILE_BYTES:
+                continue
+        except OSError:
+            continue
+        if patterns:
+            try:
+                if _is_gitignored(f.relative_to(root), patterns):
+                    continue
+            except ValueError:
+                continue
+        yield f
+
+def _read_all_lines(path: Path) -> list[str]:
     try:
-        text = path.read_text(encoding="utf-8", errors="replace")
+        return path.read_text(encoding="utf-8", errors="replace").splitlines()
     except Exception:
         return []
-    lines = text.splitlines()
-    if start < 1 or end > len(lines) or start > end:
-        return []
-    return lines[start - 1:end]
 
 def _compact_json(obj: Any) -> str:
     return json.dumps(obj, separators=(",", ":"), ensure_ascii=False)
@@ -86,9 +141,13 @@ def read_lines(file_path: str, start_line: int = 1, end_line: int = 80) -> str:
     path = Path(file_path).expanduser().resolve()
     if not path.is_file():
         return _compact_json({"error": "file_not_found", "path": str(path)})
+    all_lines = _read_all_lines(path)
+    total = len(all_lines)
+    start_line = max(1, start_line)
     if end_line - start_line + 1 > MAX_LINES:
         end_line = start_line + MAX_LINES - 1
-    lines = _read_lines_safe(path, start_line, end_line)
+    end_line = min(end_line, total)
+    lines = all_lines[start_line - 1:end_line] if start_line <= total else []
     out = []
     for i, ln in enumerate(lines, start=start_line):
         if len(ln) > 120:
@@ -100,6 +159,7 @@ def read_lines(file_path: str, start_line: int = 1, end_line: int = 80) -> str:
     return _compact_json({
         "file": str(path),
         "range": f"{start_line}-{end_line}",
+        "total_lines": total,
         "lines": len(lines),
         "content": result
     })
@@ -120,20 +180,27 @@ def extract_outline(file_path: str, max_items: int = 60) -> str:
         return _compact_json({"error": "read_failed", "path": str(path)})
 
     lines = text.splitlines()
+    # (pattern, kind): kind None -> use captured keyword group as kind.
     patterns = [
-        (r"^\s*(?:pub\s+)?(?:async\s+)?(?:fn|def|fun)\s+(\w+)", "fn"),
-        (r"^\s*(?:pub\s+)?(?:class|struct|enum|trait|impl|interface)\s+(\w+)", "type"),
+        (re.compile(r"^\s*(?:pub\s+)?(?:export\s+)?(?:async\s+)?(fn|def|fun|func|function)\s+(\w+)"), None),
+        (re.compile(r"^\s*(?:pub\s+)?(?:final\s+|abstract\s+|sealed\s+|open\s+)*?(class|struct|enum|trait|impl|interface|record|protocol)\s+(\w+)"), None),
+        (re.compile(r"^\s*(?:[\w:<>\[\]\*&]+\s+)+(\w+)\s*\([^;{}]*\)\s*(?:const\s*)?(?:\{|throws|=>)"), "fn"),
     ]
+    keyword_fns = {"if", "for", "while", "switch", "catch", "return", "sizeof", "else"}
     items = []
     for i, ln in enumerate(lines, 1):
-        for pat, kind in patterns:
-            import re
-            m = re.match(pat, ln)
-            if m:
-                name = m.group(1)
-                items.append(f"{kind} {name}: {i}")
-                if len(items) >= 150:
-                    break
+        for pat, fixed_kind in patterns:
+            m = pat.match(ln)
+            if not m:
+                continue
+            if fixed_kind is None:
+                kind, name = m.group(1), m.group(2)
+            else:
+                kind, name = fixed_kind, m.group(1)
+            if name in keyword_fns:
+                continue
+            items.append(f"{kind} {name}: {i}")
+            break
         if len(items) >= 150:
             break
     items = items[:max_items]
@@ -213,12 +280,19 @@ def replace_line_range(
 
 # ─── Tool 5: search_text ────────────────────────────────────────────────────
 @mcp.tool()
-def search_text(root_dir: str, query: str, max_matches: int = 25) -> str:
+def search_text(root_dir: str, query: str, max_matches: int = 25, use_regex: bool = False) -> str:
     """
-    Search text in project files (ignores IGNORED_DIRS).
-    Returns "relative/path:line: snippet" (snippet <= 140 chars). Max 100 results.
+    Search text in project files (ignores IGNORED_DIRS, binary/large files,
+    and .gitignore patterns). Returns "relative/path:line: snippet"
+    (snippet <= 140 chars). Max 100 results. Set use_regex=True for regex.
     """
     root = _resolve_root(root_dir)
+    rx = None
+    if use_regex:
+        try:
+            rx = re.compile(query)
+        except re.error:
+            return _compact_json({"error": "invalid_regex", "query": query})
     results = []
     for f in _iter_code_files(root):
         try:
@@ -226,7 +300,7 @@ def search_text(root_dir: str, query: str, max_matches: int = 25) -> str:
         except Exception:
             continue
         for i, ln in enumerate(text.splitlines(), 1):
-            if query in ln:
+            if (rx.search(ln) if rx else query in ln):
                 rel = f.relative_to(root)
                 snippet = ln.strip()
                 if len(snippet) > 140:
@@ -288,7 +362,6 @@ def find_symbol_lines(root_dir: str, symbol: str, mode: str = "any", max_hits: i
     if mode not in ("def", "call", "any"):
         mode = "any"
 
-    import re
     def_pattern = re.compile(rf"^\s*(?:pub\s+)?(?:async\s+)?(?:fn|def|fun|function)\s+{re.escape(symbol)}\b")
     call_pattern = re.compile(rf"\b{re.escape(symbol)}\s*\(")
 
@@ -485,12 +558,17 @@ def log_skill_lesson(project_dir: str, target_skill: str, error_summary: str, pr
     occurrences = 1
     if lessons_path.exists():
         try:
+            prior = 0
             for line in lessons_path.read_text(encoding="utf-8").splitlines():
-                if line.strip():
+                if not line.strip():
+                    continue
+                try:
                     rec = json.loads(line)
-                    if rec.get("hash") == h:
-                        occurrences = rec.get("occurrences", 0) + 1
-                        break
+                except Exception:
+                    continue
+                if rec.get("hash") == h:
+                    prior = max(prior, rec.get("occurrences", 0))
+            occurrences = prior + 1
         except Exception:
             pass
 
@@ -561,7 +639,7 @@ def run_bounded_cmd(
         "git_diff_file": ["git", "diff", "--", target_path] if target_path else None,
         "cargo_check": ["cargo", "check", "--message-format=short"],
         "flutter_analyze": ["flutter", "analyze"],
-        "pytest_short": ["python", "-m", "pytest", "-x", "-q", "--tb=short"],
+        "pytest_short": [sys.executable, "-m", "pytest", "-x", "-q", "--tb=short"],
     }
 
     if preset not in presets:
@@ -606,5 +684,10 @@ def run_bounded_cmd(
         return _compact_json({"error": "execution_failed", "preset": preset, "detail": str(e)})
 
 
-if __name__ == "__main__":
+def main() -> None:
+    """Console entry point (see [project.scripts] in pyproject.toml)."""
     mcp.run()
+
+
+if __name__ == "__main__":
+    main()
