@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "polymcp"
+version = "1.0.0"
+description = "Token-Efficient local MCP server (FastMCP stdio)"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "mcp>=1.0.0",
+]
+authors = [
+    { name = "Seven X Me", email = "7xme@users.noreply.github.com" },
+]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Operating System :: OS Independent",
+    "Topic :: Software Development :: Libraries",
+]
+
+[project.urls]
+Homepage = "https://github.com/7xme/polymcp"
+Repository = "https://github.com/7xme/polymcp"
+
+[project.scripts]
+polymcp = "server:main"
+
+[tool.setuptools]
+packages = []
+py-modules = ["server"]
