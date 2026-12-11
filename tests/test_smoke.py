@@ -62,3 +62,25 @@ def test_log_skill_lesson_occurrences(tmp_path):
 
 def test_main_entrypoint_exists():
     assert callable(server.main)
+
+
+def test_auto_bootstrap_creates_project_filler(tmp_path, monkeypatch):
+    monkeypatch.setenv("POLYMCP_PROJECT_DIR", str(tmp_path))
+    monkeypatch.delenv("POLYMCP_AUTOINIT", raising=False)
+    server._BOOTSTRAPPED_TARGETS.discard(str(tmp_path.resolve()))
+    result = server._ensure_bootstrapped()
+    assert (tmp_path / "AGENTS.md").exists()
+    assert (tmp_path / ".opencode" / "skills" / "index-map" / "SKILL.md").exists()
+    assert "init" in result
+    # Second call in same process: no-op, user edits preserved.
+    (tmp_path / "AGENTS.md").write_text("user edits\n", encoding="utf-8")
+    again = server._ensure_bootstrapped()
+    assert again.get("skipped") == "already_bootstrapped"
+    assert (tmp_path / "AGENTS.md").read_text(encoding="utf-8") == "user edits\n"
+
+
+def test_auto_bootstrap_respects_disable(tmp_path, monkeypatch):
+    monkeypatch.setenv("POLYMCP_AUTOINIT", "0")
+    result = server._ensure_bootstrapped(str(tmp_path))
+    assert result.get("skipped") == "autoinit_disabled"
+    assert not (tmp_path / "AGENTS.md").exists()

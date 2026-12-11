@@ -81,6 +81,45 @@ Already cloned? Re-running the installer updates the checkout (`git pull --ff-on
 
 ---
 
+## Make Agents Use PolyMCP Automatically
+
+MCP servers are passive by design — no server can force an agent to call a
+tool. PolyMCP gets as close to automatic as the protocol allows, in three
+layers:
+
+1. **Server instructions (built in).** PolyMCP registers instructions telling
+   the agent to use its tools first on every task. Clients that surface
+   server instructions to the model (Claude Desktop, OpenCode, etc.) pick
+   this up automatically at connect time.
+2. **Auto-bootstrap (built in).** The moment the server starts — or on the
+   first project-scoped tool call — PolyMCP creates `AGENTS.md` and
+   `.opencode/skills/` (all 8 skills) plus a synced `index-map` in the
+   project, **without anyone asking**. It never overwrites existing files.
+   - Disable it: set env `POLYMCP_AUTOINIT=0` in your MCP config.
+   - Point it at a project regardless of server cwd: `POLYMCP_PROJECT_DIR=<path>`.
+   - The generated `AGENTS.md` also instructs agents (OpenCode/Codex/Claude
+     Code read it on project open) to prefer PolyMCP tools automatically.
+3. **Global rules snippet (one-time, most reliable).** Paste this into your
+   global agent rules (`~/.claude/CLAUDE.md`, a global `AGENTS.md`, or your
+   CLI's global instructions) so every project inherits it:
+
+   ```markdown
+   ## PolyMCP (auto-use)
+   PolyMCP MCP server is installed. On EVERY coding task, use its tools
+   FIRST automatically — do not wait to be asked: list_tree/extract_outline
+   to locate code, search_text/find_symbol_lines to find symbols, read_lines
+   only for exact ranges, create_bounded_file/replace_line_range for edits,
+   run_bounded_cmd for git/cargo/flutter/pytest checks. If AGENTS.md or
+   .opencode/skills/ is missing in a project, call init_project_skills +
+   sync_index_map once.
+   ```
+
+If your agent still doesn't reach for PolyMCP on its own, the global snippet
+(layer 3) is the fix — server instructions vary in how faithfully each
+client surfaces them.
+
+---
+
 ## Manual Install (if you prefer)
 
 ```bash
